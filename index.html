@@ -1046,7 +1046,7 @@ function renderWorkout(){
   $('#wd-date').textContent=shortDate(day);
   const s=sessionFor(day),w=S.workouts[day];
   $('#ws-pick').innerHTML=Object.keys(PLAN).map(k=>`<button class="chip${k===s?' on':''}" data-s="${k}">${k}</button>`).join('');
-  if(!Object.keys(PLAN).length){$('#ws-name').textContent='No plan yet';$('#ws-sub').textContent='Connect Drive in Settings to load your plan.';$('#ws-list').innerHTML='';return}
+  if(!Object.keys(PLAN).length){$('#ws-name').textContent='No plan yet';$('#ws-sub').textContent=window.Native&&Native.noDrive?'Your plan comes from Drive, which is off in the iPhone app.':'Connect Drive in Settings to load your plan.';$('#ws-list').innerHTML='';return}
   if(!s){$('#ws-name').textContent='Rest day';$('#ws-sub').textContent='Pick a session to train anyway.';$('#ws-list').innerHTML='';return}
   const ex=w?w.ex:fresh(s);
   const done=ex.reduce((a,x)=>a+x.sets.filter(t=>t.done).length,0),all=ex.reduce((a,x)=>a+x.sets.length,0);

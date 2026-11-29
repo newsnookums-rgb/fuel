@@ -1,0 +1,24 @@
+# Builds the iPhone app on GitHub's cloud Mac whenever the page or the app code changes, and puts Fuel.ipa on
+# the Releases page. Newest copy: https://github.com/newsnookums-rgb/fuel/releases/latest/download/Fuel.ipa
+name: iPhone app
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', 'zxing.min.js', 'icon-512.png', 'ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Fuel.ipa
+        run: VER=${{ github.run_number }} sh ios/build.sh
+      - name: Publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "ios-${{ github.run_number }}" ios/build/Fuel.ipa
+          --title "Fuel for iPhone, build ${{ github.run_number }}"
+          --notes "Built from ${{ github.sha }}" --latest
