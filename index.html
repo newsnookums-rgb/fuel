@@ -175,6 +175,8 @@ svg{display:block}
 .primary{flex:1;height:52px;border-radius:16px;background:var(--accent);color:#fff;font-weight:700;font-size:16px;text-align:center}
 .primary:active{filter:brightness(.92)}
 .danger{height:52px;padding:0 18px;border-radius:16px;background:var(--field);color:var(--over);font-weight:700;text-align:center}
+.sec{height:52px;border-radius:16px;background:var(--field);color:var(--fg);font-weight:700;font-size:16px;text-align:center}
+.btns.col{flex-direction:column}.btns.col>*{flex:none}
 .secondary{height:46px;padding:0 16px;border-radius:14px;background:var(--field);color:var(--fg);font-weight:600;text-align:center}
 
 /* forms */
@@ -402,6 +404,32 @@ svg{display:block}
   <div class="foot"><div class="btns"><button class="primary" id="nf-go">Save food</button></div></div>
 </div>
 
+<!-- a pack Open Food Facts does not know: added once, its barcode is remembered -->
+<div class="sheet" id="s-miss">
+  <div class="bar"><button class="ib" data-back aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button><div class="grow">Pack not found</div></div>
+  <div class="scroll pad"><p id="ms-msg"></p><p class="note" id="ms-code" style="margin-top:8px"></p></div>
+  <div class="foot"><div class="btns col" id="ms-btns"></div></div>
+</div>
+
+<!-- a new pack, typed or read from its label, per 100 g, saved to its barcode -->
+<div class="sheet" id="s-pack">
+  <div class="bar"><button class="ib" data-back aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button><div class="grow">New pack</div></div>
+  <div class="scroll pad"><div class="form">
+    <p class="note" id="pk-code"></p>
+    <button class="sec" id="pk-read" hidden>Read the label with the camera</button>
+    <input id="pk-photo" type="file" accept="image/*" capture="environment" hidden>
+    <label>Name<input id="pk-name" type="text" placeholder="e.g. Tikka chicken pieces"></label>
+    <label>Brand (optional)<input id="pk-brand" type="text" placeholder="e.g. Lidl"></label>
+    <p class="note">Per 100 g, as on the label</p>
+    <div class="row2"><label>Calories<input id="pk-kcal" type="number" inputmode="decimal"></label><label>Protein (g)<input id="pk-p" type="number" inputmode="decimal"></label></div>
+    <div class="row2"><label>Carbs (g)<input id="pk-c" type="number" inputmode="decimal"></label><label>Fat (g)<input id="pk-f" type="number" inputmode="decimal"></label></div>
+    <div class="row2"><label>Sugars (g)<input id="pk-sug" type="number" inputmode="decimal"></label><label>Fibre (g)<input id="pk-fib" type="number" inputmode="decimal"></label></div>
+    <div class="row2"><label>Saturates (g)<input id="pk-sat" type="number" inputmode="decimal"></label><label>Salt (g)<input id="pk-salt" type="number" inputmode="decimal"></label></div>
+    <label>Whole pack (g)<input id="pk-pack" type="number" inputmode="decimal"></label>
+  </div></div>
+  <div class="foot"><div class="btns"><button class="primary" id="pk-go">Save pack</button></div></div>
+</div>
+
 <!-- barcode scanner -->
 <div class="scan" id="s-scan" hidden>
   <video id="sv" playsinline muted></video>
@@ -444,10 +472,25 @@ const BUILTIN_RAW=[["White rice, cooked","basmati chawal",130.0,2.7,28.2,0.3,0.4
 const BUILTIN=BUILTIN_RAW.map(a=>{const [name,tags,kcal,protein,carbs,fat,fib,sug,sat,salt,chol,fe,ca,mg,k,zn,va,vc,vd,b12,fol,om3,units,du,da]=a;
   return {name,tags:(name+' '+tags).toLowerCase(),builtin:true,brand:'',img:'',per100:{kcal:kcal||0,protein,carbs,fat,fib,sug,sat,salt,chol,fe,ca,mg,k,zn,va,vc,vd,b12,fol,om3},
     units:units.map(([k,label,g])=>({k,label,g})),du,da}});
-function builtinMatch(v,limit=8){
-  const words=v.toLowerCase().split(/\s+/).filter(Boolean);
-  if(!words.length) return [];
-  return BUILTIN.filter(f=>words.every(w=>f.tags.includes(w))).sort((a,b)=>a.name.length-b.name.length).slice(0,limit);
+// one letter wrong, missing, extra or swapped in a word of 4+ letters ("buter" finds butter); used only when no food matches exactly
+function near(a,b){
+  if(a===b) return true;
+  if(Math.abs(a.length-b.length)>1) return false;
+  let i=0;while(i<a.length&&i<b.length&&a[i]===b[i])i++;
+  if(a.length===b.length) return a.slice(i+1)===b.slice(i+1)||(a[i]===b[i+1]&&a[i+1]===b[i]&&a.slice(i+2)===b.slice(i+2));
+  return a.length>b.length?a.slice(i+1)===b.slice(i):a.slice(i)===b.slice(i+1);
+}
+const wordsOf=s=>String(s||'').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const sing=w=>w.replace(/ies$/,'y').replace(/(o|ch|sh|x)es$/,'$1').replace(/([^s])s$/,'$1');
+// his own foods (My foods, then Recent) first, then up to 8 whole foods; each typed word must start a word of the food
+function localMatch(v,typo){
+  const ws=wordsOf(v);
+  if(!ws.length) return [];
+  const hit=f=>{const ts=wordsOf(f.tags||f.name+' '+(f.brand||''));return ws.every(w=>ts.some(t=>t.startsWith(w)||t===sing(w)||typo&&w.length>=4&&near(w,t)))};
+  const seen=new Set(),own=[];
+  for(const f of [...S.mine,...S.recent])if(!seen.has(keyOf(f))&&hit(f)){seen.add(keyOf(f));own.push(f)}
+  const out=[...own.slice(0,12),...BUILTIN.filter(f=>!seen.has(keyOf(f))&&hit(f)).sort((a,b)=>a.name.length-b.name.length).slice(0,8)];
+  return out.length||typo?out:localMatch(v,true);
 }
 const today=()=>dkey(new Date());
 const shift=(k,n)=>{const d=new Date(k+'T12:00:00');d.setDate(d.getDate()+n);return dkey(d)};
@@ -457,7 +500,7 @@ const S=(()=>{
   let d=null;
   try{d=JSON.parse(localStorage.getItem('fuel.v1'))}catch{}
   if(!d&&window.Native){try{d=JSON.parse(Native.readLocal()||'null')}catch{}}
-  return Object.assign({v:1,goals:{kcal:2000,protein:200},days:{},weights:{},recent:[],mine:[],workouts:{},packs:{}},d);
+  return Object.assign({v:1,goals:{kcal:2000,protein:200},days:{},weights:{},recent:[],mine:[],workouts:{},packs:{},codes:{}},d);
 })();
 // breakfast entries move to lunch and snacks to dinner, now that only those two exist
 {let moved=0;for(const es of Object.values(S.days))for(const e of es)if(!MEALS.some(m=>m[0]===e.meal)){e.meal=e.meal==='breakfast'?'lunch':'dinner';moved++}
@@ -599,12 +642,14 @@ function packOf(p){
   m=t.match(/(\d+(?:\.\d+)?)\s*(kg|g|ml|cl|l)\b/);
   return m?toG(+m[1],m[2]):null;
 }
+// search gives brands as tags ("xx:patak-s"); show them the way the pack does ("Patak's")
+const cleanBrand=b=>{b=String(b||'').replace(/^[a-z]{2}:/,'').trim();return b&&b===b.toLowerCase()?b.replace(/-s\b/g,"'s").replace(/-/g,' ').replace(/(^|\s)\S/g,c=>c.toUpperCase()):b};
 function fromOFF(p){
   const n=p.nutriments||{};
   let kcal=n['energy-kcal_100g'];
   if(kcal==null&&n.energy_100g!=null)kcal=n.energy_100g/4.184;
   if(kcal==null||isNaN(+kcal)) return null;
-  const brand=Array.isArray(p.brands)?p.brands[0]:String(p.brands||'').split(',')[0];
+  const brand=cleanBrand(Array.isArray(p.brands)?p.brands[0]:String(p.brands||'').split(',')[0]);
   const sg=parseFloat(p.serving_quantity);
   const name=typeof p.product_name==='string'?p.product_name:'';
   return {name:name.trim()||'Unnamed food',brand:(brand||'').trim(),code:p.code||'',img:p.image_small_url||'',
@@ -738,8 +783,9 @@ document.addEventListener('click',e=>{if(e.target.closest('[data-back]'))window.
 
 /* add food */
 let addMeal=mealNow(),seg='recent',sT=0,sTok=0;
+let linkCode=null; // a barcode Open Food Facts lacks, waiting for the food he picks for it
 function openAdd(meal){
-  addMeal=meal;
+  addMeal=meal;linkCode=null;
   $('#a-title').textContent='Add to '+mealName(meal);
   $('#q').value='';seg='recent';paintChips();listSeg();
   openSheet('#s-add');
@@ -773,19 +819,27 @@ $('#q').addEventListener('input',()=>{
   sT=setTimeout(()=>searchFoods(v),400);
 });
 $('#q').addEventListener('keydown',e=>{if(e.key==='Enter'){clearTimeout(sT);const v=$('#q').value.trim();if(v)searchFoods(v);$('#q').blur()}});
+// Open Food Facts: UK packs first, then the rest of the world; "~" lets a word of 4+ letters be one letter off
+const OFF_FIELDS='code,product_name,brands,nutriments,serving_size,serving_quantity,image_small_url,quantity,product_quantity,product_quantity_unit';
 async function searchFoods(v){
   const my=++sTok;
   $('#a-list').innerHTML=Array.from({length:6},()=>'<div class="res"><span class="thumb sk"></span><span class="et"><span class="sk" style="height:14px;width:70%"></span><span class="sk" style="height:12px;width:40%;margin-top:7px"></span></span></div>').join('');
-  const mine=[...S.mine.filter(f=>f.name.toLowerCase().includes(v.toLowerCase())),...builtinMatch(v)];
-  const r=await nget('https://search.openfoodfacts.org/search?page_size=40&fields=code,product_name,brands,nutriments,serving_size,serving_quantity,image_small_url,quantity,product_quantity,product_quantity_unit&q='+encodeURIComponent(v));
+  const mine=localMatch(v);
+  const q=wordsOf(v).map(w=>w.length>=4?w+'~':w).join(' ');
+  const url=s=>'https://search.openfoodfacts.org/search?page_size=40&fields='+OFF_FIELDS+'&q='+encodeURIComponent(s);
+  const none={code:200,body:''};
+  const [uk,all]=q?await Promise.all([nget(url(q+' countries:"en:united-kingdom"')),nget(url(q))]):[none,none];
   if(my!==sTok) return;
-  let list=[];
-  try{list=(JSON.parse(r.body).hits||[]).map(fromOFF).filter(Boolean)}catch{}
-  if(!list.length&&!mine.length){
-    showFoods([],r.code===200?`<div class="empty"><b>No foods found</b>Try other words, scan the barcode, or use Quick add.</div>`:`<div class="empty"><b>Can't reach the food database</b>Check the connection, or use Quick add.</div>`);
-    return;
-  }
-  showFoods([...mine,...list]);
+  const hits=r=>{try{return (JSON.parse(r.body).hits||[]).map(fromOFF).filter(Boolean)}catch{return []}};
+  const seen=new Set(mine.map(keyOf));
+  const fresh=f=>{const a=keyOf(f),b=(f.name+'|'+f.brand).toLowerCase();if(seen.has(a)||seen.has(b))return false;seen.add(a).add(b);return true};
+  const list=[...hits(uk),...hits(all)].filter(fresh);
+  // offline, his own foods still show, with the notice and Try again under them
+  const up=uk.code===200||all.code===200;
+  const off=`<div class="empty"><b>Can't reach the food database</b>Check the signal, or use Quick add.<br><button class="sec" id="a-retry" style="margin-top:16px;padding:0 24px">Try again</button></div>`;
+  if(!list.length&&!mine.length)showFoods([],up?`<div class="empty"><b>No foods found</b>Try other words, scan the barcode, or use Quick add.</div>`:off);
+  else{showFoods([...mine,...list]);if(!up)$('#a-list').insertAdjacentHTML('beforeend',off)}
+  if(!up)$('#a-retry').onclick=()=>searchFoods(v);
 }
 
 /* one food */
@@ -909,6 +963,7 @@ $('#f-go').onclick=()=>{
       S.mine.unshift({name:F.name,brand:F.brand,servingLabel:`${r1(g)} g`,perServing:calc(F,g,'g')});
     }
     toast(`Added to ${mealName(fMeal)}`);
+    if(linkCode&&!F.quick){S.codes[linkCode]=F;linkCode=null;toast('Added. That barcode now opens this food')}
     if(navigator.vibrate)navigator.vibrate(12);
   }
   save();renderDiary();
@@ -995,13 +1050,122 @@ function zxDecode(v){
   try{return zx.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.RGBLuminanceSource(lum,cw,ch)))).getText()}
   catch{return null}
 }
+// a barcode he added or linked opens at once; else Open Food Facts, also as its UPC/EAN twin (leading 0)
 async function lookup(code){
+  if(linkCode){linkCode=null;$('#a-title').textContent='Add to '+mealName(addMeal)}
+  if(S.codes[code]){openFood(S.codes[code],{meal:addMeal});return}
   toast('Looking up '+code+'…');
-  const r=await nget(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=code,product_name,brands,nutriments,serving_size,serving_quantity,image_small_url,quantity,product_quantity,product_quantity_unit`);
-  let f=null;
-  try{const j=JSON.parse(r.body);if(j.status===1)f=fromOFF(Object.assign({code},j.product))}catch{}
+  const alts=[code];
+  if(/^\d{12}$/.test(code))alts.push('0'+code);
+  if(/^0\d{12}$/.test(code))alts.push(code.slice(1));
+  let p=null,down=false;
+  for(const c of alts){
+    const r=await nget(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(c)}.json?fields=${OFF_FIELDS}`);
+    let j=null;try{j=JSON.parse(r.body)}catch{}
+    if(!j||!r.code||r.code>=500||r.code===429){down=true;break}
+    if(j.status===1){p=Object.assign({code:c},j.product);break}
+  }
+  const f=p&&fromOFF(p);
   if(f){openFood(f,{meal:addMeal});return}
-  toast(r.code===0?"Can't reach the food database.":'This barcode is not in Open Food Facts yet. Use Quick add.');
+  missing(code,down?'down':p?'nokcal':'none',p);
+}
+let msCode=null,msKnown=null;
+function missing(code,why,p){
+  msCode=code;
+  msKnown=p?{name:typeof p.product_name==='string'?p.product_name.trim():'',brand:cleanBrand(Array.isArray(p.brands)?p.brands[0]:String(p.brands||'').split(',')[0])}:null;
+  $('#ms-msg').textContent=why==='down'?"Couldn't reach the food database. Check the signal and try again."
+    :why==='nokcal'?'This pack is in Open Food Facts, but without calories. Add its label once and Fuel will know it next time.'
+    :"This pack isn't in Open Food Facts yet. Add it once and Fuel will know it next time.";
+  $('#ms-code').textContent='Barcode '+code;
+  const b=[];
+  if(why==='down')b.push(['retry','Try again']);
+  if(window.Native&&Native.ocr)b.push(['photo','Read the label with the camera']);
+  b.push(['type','Type the label'],['find','Find it by name']);
+  $('#ms-btns').innerHTML=b.map(([k,l],i)=>`<button class="${i?'sec':'primary'}" data-ms="${k}">${l}</button>`).join('');
+  openSheet('#s-miss');
+}
+$('#ms-btns').addEventListener('click',e=>{
+  const b=e.target.closest('[data-ms]');
+  if(!b) return;
+  const k=b.dataset.ms;
+  closeTop();
+  if(k==='retry')lookup(msCode);
+  else if(k==='find'){linkCode=msCode;$('#a-title').textContent='Pick the food for this pack';$('#q').focus()}
+  else{openPack(msCode,msKnown);if(k==='photo')$('#pk-photo').click()}
+});
+const PK=['kcal','p','c','f','sug','fib','sat','salt'];
+let pkCode=null;
+function openPack(code,known){
+  pkCode=code;
+  for(const k of ['name','brand','pack',...PK])$('#pk-'+k).value='';
+  if(known){$('#pk-name').value=known.name;$('#pk-brand').value=known.brand}
+  $('#pk-code').textContent='Barcode '+code;
+  $('#pk-read').hidden=!(window.Native&&Native.ocr);
+  openSheet('#s-pack');
+}
+$('#pk-read').onclick=()=>$('#pk-photo').click();
+$('#pk-photo').onchange=async e=>{
+  const file=e.target.files[0];
+  e.target.value='';
+  if(!file) return;
+  toast('Reading the label…');
+  const got=parseLabel(await readLabel(file));
+  const keys=PK.filter(k=>got[k]!=null);
+  for(const k of keys)$('#pk-'+k).value=got[k];
+  toast(keys.length?`Read ${keys.length} of 8 numbers. Check them against the label.`:"Couldn't read the numbers. Type them in.");
+};
+$('#pk-go').onclick=()=>{
+  const n=k=>numOr($('#pk-'+k).value),name=$('#pk-name').value.trim(),kcal=n('kcal');
+  if(!name){toast('Give the pack a name');return}
+  if(kcal==null){toast('Enter the calories per 100 g');return}
+  const food={name,brand:$('#pk-brand').value.trim(),code:pkCode,img:'',svc:true,
+    per100:{kcal,protein:n('p')||0,carbs:n('c')||0,fat:n('f')||0,sug:n('sug'),fib:n('fib'),sat:n('sat'),salt:n('salt')}};
+  const g=n('pack');
+  if(g>0){food.packGrams=g;S.packs[keyOf(food)]=g}
+  S.codes[pkCode]=food;
+  S.mine=[food,...S.mine.filter(f=>keyOf(f)!==keyOf(food))];
+  save();closeTop();
+  toast('Saved. The next scan finds it.');
+  openFood(food,{meal:addMeal});
+};
+
+/* reading a nutrition label: the photo goes to the phone's own text reader (Apple Vision, inside the app) */
+async function readLabel(file){
+  const url=URL.createObjectURL(file);
+  try{
+    const img=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=url});
+    const s=Math.min(1,2000/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement('canvas');
+    c.width=Math.round(img.naturalWidth*s);c.height=Math.round(img.naturalHeight*s);
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    const r=await new Promise(res=>{const id='n'+(++nid);pend[id]=res;Native.ocr(id,c.toDataURL('image/jpeg',.85))});
+    return JSON.parse(r.body||'[]');
+  }catch{return []}
+  finally{URL.revokeObjectURL(url)}
+}
+// bits of text side by side become one row: "Fat", "12g", "6.0g" -> "Fat 12g 6.0g"
+function labelRows(obs){
+  const rows=[];
+  for(const b of obs.filter(b=>b.t).sort((a,b)=>a.y+a.h/2-(b.y+b.h/2))){
+    const cy=b.y+b.h/2,r=rows.find(r=>Math.abs(r.cy-cy)<Math.max(r.h,b.h)*.6);
+    if(r)r.items.push(b);else rows.push({cy,h:b.h,items:[b]});
+  }
+  return rows.map(r=>r.items.sort((a,b)=>a.x-b.x).map(b=>b.t).join(' ').replace(/(\d),(\d)/g,'$1.$2'));
+}
+// UK labels give per 100 g first, so the first figure after each name is the one wanted; % of RI figures are skipped
+function parseLabel(obs){
+  const rows=labelRows(obs),out={};
+  const first=s=>{for(const m of s.matchAll(/(\d+(?:\.\d+)?)\s*(mg|g)?\s*(%)?/gi))if(!m[3])return m[2]&&m[2].toLowerCase()==='mg'?+m[1]/1000:+m[1];return null};
+  const after=(re,skip)=>{for(const r of rows){const m=r.match(re);if(m&&!(skip&&skip.test(r))){const v=first(r.slice(m.index+m[0].length));if(v!=null)return v}}return null};
+  for(const r of rows){const m=r.match(/(\d+(?:\.\d+)?)\s*kcal/i)||r.match(/kcal\D{0,12}?(\d+(?:\.\d+)?)/i);if(m){out.kcal=+m[1];break}}
+  if(out.kcal==null)for(const r of rows){const m=r.match(/(\d+(?:\.\d+)?)\s*kj/i)||r.match(/kj\D{0,12}?(\d+(?:\.\d+)?)/i);if(m){out.kcal=Math.round(+m[1]/4.184);break}}
+  out.f=after(/\bfat\b/i,/satur|mono|poly|trans/i);
+  out.sat=after(/saturate/i);
+  out.c=after(/carbohydrate/i);
+  out.sug=after(/sugars?\b/i);
+  out.fib=after(/fib(re|er)/i);
+  out.p=after(/protein/i);
+  out.salt=after(/\bsalt\b/i);
+  return out;
 }
 $('#scanbtn').onclick=openScan;
 

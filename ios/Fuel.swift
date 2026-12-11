@@ -5,7 +5,9 @@
 // prompt(), which WebKit lets the app answer before the page carries on.
 
 import CoreMotion
+import ImageIO
 import UIKit
+import Vision
 import WebKit
 
 @main
@@ -34,6 +36,7 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
     window.Native = {
       noDrive: true,
       get: (id, url) => post('get', {id, url}),
+      ocr: (id, data) => post('ocr', {id, data}),
       steps: () => prompt('fuel:steps') || '',
       askSteps: () => post('askSteps'),
       keepAwake: on => post('keepAwake', {on: !!on}),
@@ -77,6 +80,7 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
     guard let a = message.body as? [String: Any], let fn = a["fn"] as? String else { return }
     switch fn {
     case "get": get(id: a["id"] as? String ?? "", url: a["url"] as? String ?? "")
+    case "ocr": ocr(id: a["id"] as? String ?? "", data: a["data"] as? String ?? "")
     case "keepAwake": UIApplication.shared.isIdleTimerDisabled = a["on"] as? Bool ?? false
     case "askSteps": countSteps { json in self.call("window.__steps(j)", ["j": json ?? "denied"]) }
     case "saveLog": saveLocal(a["state"] as? String ?? "")
@@ -94,6 +98,29 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
       let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
       DispatchQueue.main.async { self.reply(id, code, body) }
     }.resume()
+  }
+
+  // a photo of a nutrition label, read by the phone's own text reader (Vision); nothing leaves the phone.
+  // Each bit of text goes back with its box (0 to 1, from the top left) so the page can rebuild the table rows.
+  private func ocr(id: String, data: String) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      guard let bytes = Data(base64Encoded: data.components(separatedBy: ",").last ?? ""),
+            let src = CGImageSourceCreateWithData(bytes as CFData, nil),
+            let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+        return DispatchQueue.main.async { self.reply(id, 0, "[]") }
+      }
+      let req = VNRecognizeTextRequest()
+      req.recognitionLevel = .accurate
+      req.usesLanguageCorrection = false
+      try? VNImageRequestHandler(cgImage: img, options: [:]).perform([req])
+      let lines: [[String: Any]] = (req.results ?? []).compactMap { o in
+        guard let t = o.topCandidates(1).first?.string else { return nil }
+        let b = o.boundingBox
+        return ["t": t, "x": b.minX, "y": 1 - b.maxY, "w": b.width, "h": b.height]
+      }
+      let json = (try? JSONSerialization.data(withJSONObject: lines)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+      DispatchQueue.main.async { self.reply(id, 200, json) }
+    }
   }
 
   private func reply(_ id: String, _ code: Int, _ body: String) {
