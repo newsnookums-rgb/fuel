@@ -528,7 +528,7 @@ function logOut(){
     total.foodsWithVitamins=t.known.vd;total.foods=t.count;
     days[d]={total,
       entries:es.map(e=>{const n=nOf(e),nut={};for(const k of KEYS)if(n[k]!=null)nut[k]=n[k];
-        return {meal:e.meal,name:e.food.name,brand:e.food.brand||undefined,amount:e.amount,unit:e.food.quick?'quick add':unitOf(e.food,e.unit).label,grams:e.grams??gramsOf(e.food,e.amount,e.unit)??undefined,nutrients:nut,barcode:e.food.code||undefined,wholeFood:e.food.builtin||undefined}})};
+        return {meal:e.meal,name:e.food.name,brand:cleanBrand(e.food.brand)||undefined,amount:e.amount,unit:e.food.quick?'quick add':unitOf(e.food,e.unit).label,grams:e.grams??gramsOf(e.food,e.amount,e.unit)??undefined,nutrients:nut,barcode:e.food.code||undefined,wholeFood:e.food.builtin||undefined}})};
   }
   const workouts={};
   for(const [d,w] of Object.entries(S.workouts)){
@@ -643,7 +643,7 @@ function packOf(p){
   return m?toG(+m[1],m[2]):null;
 }
 // search gives brands as tags ("xx:patak-s"); show them the way the pack does ("Patak's")
-const cleanBrand=b=>{b=String(b||'').replace(/^[a-z]{2}:/,'').trim();return b&&b===b.toLowerCase()?b.replace(/-s\b/g,"'s").replace(/-/g,' ').replace(/(^|\s)\S/g,c=>c.toUpperCase()):b};
+function cleanBrand(b){b=String(b||'').replace(/^[a-z]{2}:/,'').trim();return b&&b===b.toLowerCase()?b.replace(/-s\b/g,"'s").replace(/-/g,' ').replace(/(^|\s)\S/g,c=>c.toUpperCase()):b}
 function fromOFF(p){
   const n=p.nutriments||{};
   let kcal=n['energy-kcal_100g'];
@@ -727,7 +727,7 @@ function renderDiary(){
 }
 function entSub(e){
   const amt=e.food.quick?'Quick add':unitText(e.food,e.amount,e.unit);
-  return e.food.brand?`${amt} · ${e.food.brand}`:amt;
+  const b=cleanBrand(e.food.brand);return b?`${amt} · ${b}`:amt;
 }
 let flipped=false,showAll=false;
 function renderBack(t){
@@ -794,7 +794,7 @@ function paintChips(){for(const c of $$('#a-chips [data-seg]'))c.classList.toggl
 function foodRow(f,i){
   const p=f.per100||f.perServing||{kcal:0,protein:0};
   const per=f.builtin?'Whole food · per 100 g':f.per100?'per 100 g':'per '+(f.servingLabel||'serving');
-  return `<button class="res" data-i="${i}">${thumb(f)}<span class="et"><span class="en">${esc(f.name)}</span><span class="es">${esc(f.brand||per)}</span></span><span class="rk"><b>${fmtK(p.kcal)}</b>${r1(p.protein)} g P</span></button>`;
+  return `<button class="res" data-i="${i}">${thumb(f)}<span class="et"><span class="en">${esc(f.name)}</span><span class="es">${esc(cleanBrand(f.brand)||per)}</span></span><span class="rk"><b>${fmtK(p.kcal)}</b>${r1(p.protein)} g P</span></button>`;
 }
 let shown=[];
 function showFoods(list,emptyHtml){
@@ -874,7 +874,7 @@ function openFood(food,o){
   $('#f-title').textContent=fEntry?'Edit '+mealName(fMeal):'Add to '+mealName(fMeal);
   $('#f-thumb').innerHTML=thumb(F);
   $('#f-name').textContent=F.name;
-  $('#f-brand').textContent=F.brand||(F.builtin?'Whole food · vitamins and minerals included':F.quick?'Quick add':'');
+  $('#f-brand').textContent=cleanBrand(F.brand)||(F.builtin?'Whole food · vitamins and minerals included':F.quick?'Quick add':'');
   $('#f-unit').hidden=F.quick;
   $('#f-amt').value=d.amount;
   amtTouched=false;
