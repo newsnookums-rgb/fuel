@@ -1,8 +1,9 @@
 // Fuel for iPhone: the same page as the web and Android versions (index.html), full screen, with the phone
-// hooks Android's MainActivity gave it as window.Native. Drive is off here (his pick, 30 Nov 2026), so the diary
-// lives on the phone: in the page's own storage, plus a copy in this app's Documents folder.
-// WKWebView has no synchronous bridge, so the two hooks the page reads at once (steps, readLocal) go through
-// prompt(), which WebKit lets the app answer before the page carries on.
+// hooks Android's MainActivity gave it as window.Native. The diary lives on the phone (the page's own storage plus
+// a copy in this app's Documents folder) and, once his own Apps Script (Code.gs) is connected in Settings, every
+// save also goes to Fuel log iPhone.json in his Drive (his pick, 13 Dec 2026; Drive was off from 30 Nov).
+// WKWebView has no synchronous bridge, so the hooks the page reads at once (steps, readLocal, driveName) go
+// through prompt(), which WebKit lets the app answer before the page carries on.
 
 import CoreMotion
 import ImageIO
@@ -29,7 +30,8 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
   private let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
   private var stateFile: URL { docs.appendingPathComponent("fuel_state.json") }
 
-  // SHIM START: window.Native with the names Android's shell used; the Drive card is hidden
+  // SHIM START: window.Native with the names Android's shell used; Drive goes through his Apps Script
+  // (noDrive stays: the workout plan is still not loaded from Drive here)
   static let shim = """
   (() => {
     const post = (fn, a) => window.webkit.messageHandlers.fuel.postMessage(Object.assign({fn}, a || {}));
@@ -41,15 +43,10 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
       askSteps: () => post('askSteps'),
       keepAwake: on => post('keepAwake', {on: !!on}),
       readLocal: () => prompt('fuel:readLocal') || '',
-      saveLog: (log, state) => post('saveLog', {state}),
-      driveName: () => '',
-      pickDrive: () => {}
+      saveLog: (log, state) => post('saveLog', {log, state}),
+      driveName: () => prompt('fuel:driveName') || '',
+      pickDrive: () => post('pickDrive')
     };
-    document.addEventListener('DOMContentLoaded', () => {
-      const s = document.createElement('style');
-      s.textContent = '.card.set:has(#d-pick){display:none!important}';
-      document.head.append(s);
-    });
   })();
   """
   // SHIM END
@@ -83,7 +80,10 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
     case "ocr": ocr(id: a["id"] as? String ?? "", data: a["data"] as? String ?? "")
     case "keepAwake": UIApplication.shared.isIdleTimerDisabled = a["on"] as? Bool ?? false
     case "askSteps": countSteps { json in self.call("window.__steps(j)", ["j": json ?? "denied"]) }
-    case "saveLog": saveLocal(a["state"] as? String ?? "")
+    case "saveLog":
+      saveLocal(a["state"] as? String ?? "")
+      upload(a["log"] as? String ?? "")
+    case "pickDrive": pickDrive()
     default: break
     }
   }
@@ -181,6 +181,85 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
     }
   }
 
+  // Drive, through his own Apps Script (Code.gs beside the page): Settings > Choose Drive file takes its web app
+  // link and the key connect() printed, once; a ping proves both before they are kept beside the diary copy.
+  // Every save then sends the whole log to Fuel log iPhone.json in his Fuel folder.
+  static let logName = "Fuel log iPhone.json"
+  private struct Drive: Codable { var url: String; var k: String }
+  private var driveFile: URL { docs.appendingPathComponent("drive.json") }
+  private var drive: Drive? {
+    (try? Data(contentsOf: driveFile)).flatMap { try? JSONDecoder().decode(Drive.self, from: $0) }
+  }
+  private var sending = false
+  private var waiting: String?
+  private var bg = UIBackgroundTaskIdentifier.invalid
+
+  private func pickDrive() {
+    let box = UIAlertController(title: "Connect to Drive",
+                                message: "Paste your Fuel script's web app link (it ends in /exec), then the key connect() printed.",
+                                preferredStyle: .alert)
+    for (hint, now) in [("https://script.google.com/macros/s/…/exec", drive?.url), ("Key", drive?.k)] {
+      box.addTextField { f in
+        f.placeholder = hint
+        f.text = now
+        f.autocorrectionType = .no
+        f.autocapitalizationType = .none
+        f.clearButtonMode = .whileEditing
+      }
+    }
+    box.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    box.addAction(UIAlertAction(title: "Connect", style: .default) { [weak box] _ in
+      let t = (box?.textFields ?? []).map { ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+      let d = Drive(url: t.first ?? "", k: t.count == 2 ? t[1] : "")
+      var c = URLComponents(string: d.url)
+      c?.queryItems = [URLQueryItem(name: "k", value: d.k), URLQueryItem(name: "a", value: "ping")]
+      guard d.url.hasPrefix("https://script.google.com/macros/s/"), d.url.hasSuffix("/exec"), !d.k.isEmpty,
+            let ping = c?.url else {
+        return self.call("toast(m)", ["m": "The link starts https://script.google.com and ends in /exec; the key goes below it"])
+      }
+      self.script(URLRequest(url: ping, timeoutInterval: 30)) { ok in
+        guard ok else { return self.call("toast(m)", ["m": "Couldn't reach your script with that link and key"]) }
+        try? JSONEncoder().encode(d).write(to: self.driveFile, options: .atomic)
+        self.call("window.__drive(n)", ["n": Page.logName])
+      }
+    })
+    present(box, animated: true)
+  }
+
+  // the whole log on every save, one send at a time with the newest waiting, so an older log never lands last
+  private func upload(_ log: String) {
+    if sending { waiting = log; return }
+    guard let d = drive, let u = URL(string: d.url),
+          let obj = try? JSONSerialization.jsonObject(with: Data(log.utf8)),
+          let body = try? JSONSerialization.data(withJSONObject: ["k": d.k, "a": "save", "log": obj]) else { return }
+    var r = URLRequest(url: u, timeoutInterval: 60)
+    r.httpMethod = "POST"
+    r.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+    r.httpBody = body
+    sending = true
+    bg = UIApplication.shared.beginBackgroundTask { self.endBg() }  // finishes even if he leaves the app at once
+    script(r) { ok in
+      self.sending = false
+      self.endBg()
+      self.call("window.__saved(s)", ["s": ok ? "drive" : "drive-error"])
+      if let next = self.waiting { self.waiting = nil; self.upload(next) }
+    }
+  }
+
+  private func endBg() {
+    UIApplication.shared.endBackgroundTask(bg)
+    bg = .invalid
+  }
+
+  // one call to his script; ok when it answers {"ok":true}. Google answers from a second address, and URLSession
+  // follows that redirect, turning the POST into the GET that collects doPost's reply
+  private func script(_ r: URLRequest, _ done: @escaping (Bool) -> Void) {
+    URLSession.shared.dataTask(with: r) { data, _, _ in
+      let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+      DispatchQueue.main.async { done(o?["ok"] as? Bool ?? false) }
+    }.resume()
+  }
+
   // the synchronous hooks; any other prompt() gets no answer.
   // @objc on the delegate methods: WebKit finds them by name even if a newer SDK words the types differently.
   @objc func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
@@ -191,6 +270,8 @@ final class Page: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavi
       else { completionHandler("") }
     case "fuel:readLocal":
       completionHandler(try? String(contentsOf: stateFile, encoding: .utf8))
+    case "fuel:driveName":
+      completionHandler(drive == nil ? "" : Page.logName)
     default:
       completionHandler(nil)
     }
